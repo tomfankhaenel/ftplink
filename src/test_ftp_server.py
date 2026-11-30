@@ -29,12 +29,16 @@ def test_allowed_objects_default_contains_person():
     assert 'person' in ftp_server.allowed_objects
 
 
+def test_confidence_level_default_is_0_65():
+    assert ftp_server.confidence_level == 0.65
+
+
 def test_is_allowed_by_detection_true_for_matching_object(monkeypatch):
     monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
     monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
     resp = _detection_response(payload={
         'positive': True,
-        'detections': [{'objects': [{'name': 'Person'}]}],
+        'detections': [{'objects': [{'name': 'Person', 'confidence': 0.9}]}],
     })
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
@@ -46,7 +50,7 @@ def test_is_allowed_by_detection_false_for_non_matching_object(monkeypatch):
     monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
     resp = _detection_response(payload={
         'positive': False,
-        'detections': [{'objects': [{'name': 'cat'}]}],
+        'detections': [{'objects': [{'name': 'cat', 'confidence': 0.9}]}],
     })
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
@@ -56,7 +60,59 @@ def test_is_allowed_by_detection_false_for_non_matching_object(monkeypatch):
 def test_is_allowed_by_detection_accepts_legacy_list(monkeypatch):
     monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
     monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
-    resp = _detection_response(payload=[{'objects': [{'name': 'person'}]}])
+    resp = _detection_response(payload=[{'objects': [{'name': 'person', 'confidence': 0.9}]}])
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is True
+
+
+def test_low_confidence_is_filtered(monkeypatch):
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
+    monkeypatch.setattr(ftp_server, 'confidence_level', 0.65)
+    resp = _detection_response(payload={
+        'positive': True,
+        'detections': [{'objects': [{'name': 'person', 'confidence': 0.5}]}],
+    })
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is False
+
+
+def test_confidence_at_threshold_is_allowed(monkeypatch):
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
+    monkeypatch.setattr(ftp_server, 'confidence_level', 0.65)
+    resp = _detection_response(payload={
+        'positive': True,
+        'detections': [{'objects': [{'name': 'person', 'confidence': 0.65}]}],
+    })
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is True
+
+
+def test_missing_confidence_is_filtered(monkeypatch):
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
+    monkeypatch.setattr(ftp_server, 'confidence_level', 0.65)
+    resp = _detection_response(payload={
+        'positive': True,
+        'detections': [{'objects': [{'name': 'person'}]}],
+    })
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is False
+
+
+def test_empty_allowed_objects_allows_any_object(monkeypatch):
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'allowed_objects', set())
+    monkeypatch.setattr(ftp_server, 'confidence_level', 0.65)
+    resp = _detection_response(payload={
+        'positive': True,
+        'detections': [{'objects': [{'name': 'car', 'confidence': 0.9}]}],
+    })
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
             assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is True

@@ -14,6 +14,17 @@ All the cameras are connected via a raspberry to the internet. Your prefered way
 - upload of any picture/video will be forward to a specific telegram group using a bot token
 
 
+## Optional object detection
+
+Set `detection_endpoint` to an HTTP service that follows the
+[detection provider contract](API.md#detection-provider-contract). The default
+provider is the `yolo_raspberry` `/detect` endpoint. `allowed_objects` and
+`confidence_level` control which detections are forwarded. Without
+`detection_endpoint`, every upload is forwarded and ftplink works without yolo.
+
+See [API.md](API.md) for the FTP API, the detection contract and all settings.
+
+
 ## local docker example:
 ```
 docker run -it --rm -e bot_token="xxx:xxx" -e group_chat_id="-123" -p21:2121 -p60000-60010:60000-60010 ftp
@@ -30,6 +41,10 @@ services:
     environment:
       - bot_token=xxx:xxx
       - group_chat_id=-123
+      # optional detection
+      # - detection_endpoint=http://yolo:8080/detect
+      # - allowed_objects=person
+      # - confidence_level=0.65
     ports:
       - "21:2121"
       - "60000-60010:60000-60010"

@@ -11,11 +11,84 @@ import json
 from requests.exceptions import Timeout, ConnectionError, RequestException
 
 detection_endpoint = os.getenv("detection_endpoint", "")
-allowed_objects = set(o.strip().lower() for o in os.getenv("allowed_objects", "person").split(","))
+allowed_objects = {o.strip().lower() for o in os.getenv("allowed_objects", "person").split(",") if o.strip()}
+confidence_level = float(os.getenv("confidence_level", "0.65"))
 bot_token = os.getenv("bot_token", "bot_token does not exist")
 group_chat_id = os.getenv("group_chat_id", "group_chat_id does not exist")
 homedir = os.getenv("homedir", "/app/ftp")
 resenddir = os.getenv("resenddir", "/app/ftp/resend")
+
+
+class DetectionError(Exception):
+    """The detection provider returned an unusable response."""
+
+
+class HttpDetectionClient:
+    """Generic HTTP detection provider.
+
+    Contract: POST the image as multipart/form-data field "image". A 200
+    response is either a list of frames or {"detections": [frames]}. Each frame
+    contains {"objects": [{"name": str, "confidence": number}]}. This matches
+    the yolo_raspberry /detect response, so it is the default provider.
+    """
+
+    def __init__(self, endpoint, allowed_objects, confidence_level):
+        self.endpoint = endpoint
+        self.allowed_objects = allowed_objects
+        self.confidence_level = confidence_level
+
+    def is_allowed(self, file_path):
+        """True if an allowed object passes the threshold, False if not, None on error."""
+        try:
+            with open(file_path, 'rb') as f:
+                response = requests.post(self.endpoint, files={'image': f}, timeout=120)
+
+            if response.status_code != 200:
+                raise DetectionError(
+                    f"Detection endpoint returned status {response.status_code}: {response.text}"
+                )
+
+            try:
+                result = response.json()
+            except json.JSONDecodeError as e:
+                raise DetectionError(f"Failed to parse JSON from detection endpoint: {e}") from e
+
+            if isinstance(result, dict):
+                detections = result.get("detections")
+                if detections is None:
+                    raise DetectionError(f"Unexpected detection response: {result}")
+            else:
+                detections = result
+
+            for detection in detections:
+                for obj in detection.get("objects", []):
+                    name = obj.get("name", "").lower()
+                    confidence = float(obj.get("confidence") or 0.0)
+                    if (not self.allowed_objects or name in self.allowed_objects) \
+                            and confidence >= self.confidence_level:
+                        print(f"Allowed object detected: {name} (confidence: {confidence:.2f})")
+                        return True
+
+            print("No allowed objects detected.")
+            return False
+
+        except DetectionError as e:
+            report_detection_error(str(e))
+            return None
+        except (Timeout, ConnectionError) as e:
+            report_detection_error(f"Network error contacting detection endpoint: {type(e).__name__} - {e}")
+            return None
+        except RequestException as e:
+            report_detection_error(f"Request error contacting detection endpoint: {e}")
+            return None
+        except Exception as e:
+            report_detection_error(f"Unexpected error during detection: {e}")
+            return None
+
+
+def is_allowed_by_detection(file_path):
+    return HttpDetectionClient(detection_endpoint, allowed_objects, confidence_level).is_allowed(file_path)
+
 
 class Telegram(FTPHandler):
     def on_file_received(self, file_path):
@@ -34,56 +107,6 @@ class Telegram(FTPHandler):
             # No detection filtering, always send
             send_to_telegram(file_path)
 
-
-def is_allowed_by_detection(file_path):
-    """Return True if an allowed object was detected, False if not, None on error.
-
-    None means detection failed; the caller must still deliver the file
-    (fail open) instead of deleting it.
-    """
-    try:
-        with open(file_path, 'rb') as f:
-            files = {'image': f}
-            response = requests.post(detection_endpoint, files=files, timeout=120)
-
-            if response.status_code != 200:
-                report_detection_error(f"Detection endpoint returned status {response.status_code}: {response.text}")
-                return None
-
-            try:
-                result = response.json()
-            except json.JSONDecodeError as e:
-                report_detection_error(f"Failed to parse JSON from detection endpoint: {e}")
-                return None
-
-            # Current yolo response is {"positive": bool, "detections": [...]}.
-            # Accept the old bare-list response for backwards compatibility.
-            if isinstance(result, dict):
-                detections = result.get("detections")
-                if detections is None:
-                    report_detection_error(f"Unexpected detection response: {result}")
-                    return None
-            else:
-                detections = result
-
-            for detection in detections:
-                for obj in detection.get("objects", []):
-                    if obj.get("name", "").lower() in allowed_objects:
-                        print(f"Allowed object detected: {obj.get('name')}")
-                        return True
-            print("No allowed objects detected.")
-            print(f"DEBUG: {detections}")
-            return False
-
-    except (Timeout, ConnectionError) as e:
-        report_detection_error(f"Network error contacting detection endpoint: {type(e).__name__} - {e}")
-        return None
-    except RequestException as e:
-        report_detection_error(f"Request error contacting detection endpoint: {e}")
-        return None
-    except Exception as e:
-        report_detection_error(f"Unexpected error during detection: {e}")
-        return None
 
 def report_detection_error(message):
     print(message)
