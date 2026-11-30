@@ -21,7 +21,7 @@ def _detection_response(status=200, payload=None):
     resp = mock.Mock()
     resp.status_code = status
     resp.text = 'error'
-    resp.json.return_value = payload if payload is not None else []
+    resp.json.return_value = payload if payload is not None else {'positive': False, 'detections': []}
     return resp
 
 
@@ -32,7 +32,10 @@ def test_allowed_objects_default_contains_person():
 def test_is_allowed_by_detection_true_for_matching_object(monkeypatch):
     monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
     monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
-    resp = _detection_response(payload=[{'objects': [{'name': 'Person'}]}])
+    resp = _detection_response(payload={
+        'positive': True,
+        'detections': [{'objects': [{'name': 'Person'}]}],
+    })
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
             assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is True
@@ -41,14 +44,26 @@ def test_is_allowed_by_detection_true_for_matching_object(monkeypatch):
 def test_is_allowed_by_detection_false_for_non_matching_object(monkeypatch):
     monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
     monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
-    resp = _detection_response(payload=[{'objects': [{'name': 'cat'}]}])
+    resp = _detection_response(payload={
+        'positive': False,
+        'detections': [{'objects': [{'name': 'cat'}]}],
+    })
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
             assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is False
 
 
-def test_detection_error_falls_back_to_sending(monkeypatch):
-    """On a detection failure the file must still be delivered (fail-open)."""
+def test_is_allowed_by_detection_accepts_legacy_list(monkeypatch):
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'allowed_objects', {'person'})
+    resp = _detection_response(payload=[{'objects': [{'name': 'person'}]}])
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post', return_value=resp):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is True
+
+
+def test_detection_error_returns_none_for_fail_open(monkeypatch):
+    """On a detection failure the caller must still deliver the file (fail-open)."""
     monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
     sent = []
     monkeypatch.setattr(ftp_server, 'send_to_telegram', lambda p: sent.append(p))
@@ -56,8 +71,18 @@ def test_detection_error_falls_back_to_sending(monkeypatch):
     with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
         with mock.patch.object(ftp_server.requests, 'post',
                                return_value=_detection_response(status=500)):
-            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is False
-    assert sent == ['/tmp/x.jpg']
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is None
+    assert sent == []
+
+
+def test_unexpected_detection_shape_fails_open(monkeypatch):
+    """A response without detections must not be treated as 'no objects'."""
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'notify_telegram_error', lambda m: None)
+    with mock.patch('builtins.open', mock.mock_open(read_data=b'img')):
+        with mock.patch.object(ftp_server.requests, 'post',
+                               return_value=_detection_response(payload={'error': 'boom'})):
+            assert ftp_server.is_allowed_by_detection('/tmp/x.jpg') is None
 
 
 def test_on_file_received_deletes_filtered_file(monkeypatch, tmp_path):
@@ -80,11 +105,30 @@ def test_on_file_received_sends_allowed_file(monkeypatch, tmp_path):
     monkeypatch.setattr(ftp_server, 'is_allowed_by_detection', lambda p: True)
     sent = []
     monkeypatch.setattr(ftp_server, 'send_to_telegram', lambda p: sent.append(p))
+    f = tmp_path / 'allowed.jpg'
+    f.write_bytes(b'data')
 
     handler = ftp_server.Telegram.__new__(ftp_server.Telegram)
-    handler.on_file_received('/tmp/allowed.jpg')
+    handler.on_file_received(str(f))
 
-    assert sent == ['/tmp/allowed.jpg']
+    assert sent == [str(f)]
+    assert f.exists()
+
+
+def test_on_file_received_sends_on_detection_error(monkeypatch, tmp_path):
+    """A detection error must deliver the file and must not delete it."""
+    monkeypatch.setattr(ftp_server, 'detection_endpoint', 'http://detect')
+    monkeypatch.setattr(ftp_server, 'is_allowed_by_detection', lambda p: None)
+    sent = []
+    monkeypatch.setattr(ftp_server, 'send_to_telegram', lambda p: sent.append(p))
+    f = tmp_path / 'error.jpg'
+    f.write_bytes(b'data')
+
+    handler = ftp_server.Telegram.__new__(ftp_server.Telegram)
+    handler.on_file_received(str(f))
+
+    assert sent == [str(f)]
+    assert f.exists()
 
 
 def test_on_file_received_without_endpoint_always_sends(monkeypatch):

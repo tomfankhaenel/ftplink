@@ -20,69 +20,74 @@ resenddir = os.getenv("resenddir", "/app/ftp/resend")
 class Telegram(FTPHandler):
     def on_file_received(self, file_path):
         if detection_endpoint:
-            if is_allowed_by_detection(file_path):
-                send_to_telegram(file_path)
-            else:
+            allowed = is_allowed_by_detection(file_path)
+            if allowed is False:
                 print(f"File {file_path} does not contain allowed objects. Deleting.")
                 try:
                     os.remove(file_path)
                 except Exception as e:
                     print(f"Error deleting filtered file: {e}")
+            else:
+                # True: allowed object found, None: detection failed (fail open)
+                send_to_telegram(file_path)
         else:
             # No detection filtering, always send
             send_to_telegram(file_path)
 
 
 def is_allowed_by_detection(file_path):
+    """Return True if an allowed object was detected, False if not, None on error.
+
+    None means detection failed; the caller must still deliver the file
+    (fail open) instead of deleting it.
+    """
     try:
         with open(file_path, 'rb') as f:
             files = {'image': f}
             response = requests.post(detection_endpoint, files=files, timeout=120)
 
             if response.status_code != 200:
-                error_msg = f"Detection endpoint returned status {response.status_code}: {response.text}"
-                print(error_msg)
-                notify_telegram_error(error_msg)
-                send_to_telegram(file_path)
-                return False
+                report_detection_error(f"Detection endpoint returned status {response.status_code}: {response.text}")
+                return None
 
             try:
-                detections = response.json()
+                result = response.json()
             except json.JSONDecodeError as e:
-                error_msg = f"Failed to parse JSON from detection endpoint: {e}"
-                print(error_msg)
-                notify_telegram_error(error_msg)
-                send_to_telegram(file_path)
-                return False
+                report_detection_error(f"Failed to parse JSON from detection endpoint: {e}")
+                return None
+
+            # Current yolo response is {"positive": bool, "detections": [...]}.
+            # Accept the old bare-list response for backwards compatibility.
+            if isinstance(result, dict):
+                detections = result.get("detections")
+                if detections is None:
+                    report_detection_error(f"Unexpected detection response: {result}")
+                    return None
+            else:
+                detections = result
 
             for detection in detections:
                 for obj in detection.get("objects", []):
                     if obj.get("name", "").lower() in allowed_objects:
                         print(f"Allowed object detected: {obj.get('name')}")
-                        print(f"DEBUG: {detections}")
                         return True
             print("No allowed objects detected.")
             print(f"DEBUG: {detections}")
             return False
 
     except (Timeout, ConnectionError) as e:
-        error_msg = f"Network error contacting detection endpoint: {type(e).__name__} - {e}"
-        print(error_msg)
-        notify_telegram_error(error_msg)
-        send_to_telegram(file_path)
-        return False
+        report_detection_error(f"Network error contacting detection endpoint: {type(e).__name__} - {e}")
+        return None
     except RequestException as e:
-        error_msg = f"Request error contacting detection endpoint: {e}"
-        print(error_msg)
-        notify_telegram_error(error_msg)
-        send_to_telegram(file_path)
-        return False
+        report_detection_error(f"Request error contacting detection endpoint: {e}")
+        return None
     except Exception as e:
-        error_msg = f"Unexpected error during detection: {e}"
-        print(error_msg)
-        notify_telegram_error(error_msg)
-        send_to_telegram(file_path)
-        return False
+        report_detection_error(f"Unexpected error during detection: {e}")
+        return None
+
+def report_detection_error(message):
+    print(message)
+    notify_telegram_error(message)
 
 def notify_telegram_error(message):
     try:
