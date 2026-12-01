@@ -8,7 +8,9 @@
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "platformAutomerge": true,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "labels": ["security", "automerge"],
